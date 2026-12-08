@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -35,14 +34,11 @@ public class EzBulkBuySystem : ModSystem {
     internal static UserInterface UI;
     internal static bool Visible;
 
-    static int _selCooldown;
-    static int _lastShop = -1;
-    static float _mult = 1f;
-    static string _multSrc = "base";
     static bool _prevLeft;
+    static int _lastShop = -1;
 
+    // Снимок ассортимента: проданные тобой предметы сюда не попадают
     static readonly HashSet<int> _stock = new HashSet<int>();
-    static readonly Dictionary<int, long> _prices = new Dictionary<int, long>();
 
     internal static EzBulkBuyConfig Cfg => ModContent.GetInstance<EzBulkBuyConfig>();
     static string PosFile => Path.Combine(Main.SavePath, "EzBulkBuy_panel.txt");
@@ -74,7 +70,6 @@ public class EzBulkBuySystem : ModSystem {
         UI = null;
         Selected = null;
         _stock.Clear();
-        _prices.Clear();
     }
 
     public override void OnWorldUnload() {
@@ -86,7 +81,6 @@ public class EzBulkBuySystem : ModSystem {
         Visible = false;
         _lastShop = -1;
         _stock.Clear();
-        _prices.Clear();
         if (UI != null) UI.SetState(null);
     }
 
@@ -95,11 +89,8 @@ public class EzBulkBuySystem : ModSystem {
 
         bool open = ShopOpen;
         TrackShop(open);
-        if (_selCooldown > 0) _selCooldown--;
-
         if (!open) { Selected = null; Editing = false; }
 
-        // Выбор товара — ЗДЕСЬ, а не в слое. В слое HoverItem ещё не готов.
         TryShiftSelect();
         if (SelectKey != null && SelectKey.JustPressed) TryGrabHovered();
 
@@ -115,7 +106,6 @@ public class EzBulkBuySystem : ModSystem {
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers) {
-        // Глушилка клика прямо перед ванильным инвентарём
         int inv = layers.FindIndex(l => l.Name == "Vanilla: Inventory");
         if (inv >= 0) {
             layers.Insert(inv, new LegacyGameInterfaceLayer("EzBulkBuy: ShiftGuard", () => {
@@ -133,7 +123,6 @@ public class EzBulkBuySystem : ModSystem {
         }, InterfaceScaleType.UI));
     }
 
-    // Только глушим. Выбором занимается UpdateUI.
     static void SuppressShiftClick() {
         if (!ShopOpen || !ShiftDown) return;
         if (Panel != null && Panel.RootHovered) return;
@@ -141,76 +130,42 @@ public class EzBulkBuySystem : ModSystem {
         Main.mouseLeftRelease = false;
     }
 
-    // Край клика берём из ЖЕЛЕЗА: наш глушитель обнуляет Main.mouseLeft,
-    // и в UpdateUI он всегда false. Raw-состояние мыши нам не подделать.
+    // Край клика читаем из ЖЕЛЕЗА: наш глушитель обнуляет Main.mouseLeft
     static void TryShiftSelect() {
         bool left = Mouse.GetState().LeftButton == ButtonState.Pressed;
         bool justPressed = left && !_prevLeft;
         _prevLeft = left;
-
         if (!justPressed || !ShiftDown || !ShopOpen) return;
         TryGrabHovered();
     }
 
     static void TrackShop(bool open) {
-        if (!open) {
-            _lastShop = -1;
-            _stock.Clear();
-            _prices.Clear();
-            return;
-        }
+        if (!open) { _lastShop = -1; _stock.Clear(); return; }
         if (Main.npcShop == _lastShop) return;
         _lastShop = Main.npcShop;
         _stock.Clear();
-        _prices.Clear();
         Item[] items = Main.instance.shop[Main.npcShop].item;
         for (int i = 0; i < items.Length; i++) {
             if (items[i] == null || items[i].IsAir) continue;
-            int t = items[i].type;
-            if (_stock.Contains(t)) continue;
-            _stock.Add(t);
-            _prices[t] = items[i].shopCustomPrice ?? items[i].value;
+            _stock.Add(items[i].type);
         }
     }
 
-    static void ResolveMultiplier() {
-        _mult = 1f;
-        _multSrc = "base";
-        try {
-            NPC npc = Main.npc[Main.LocalPlayer.talkNPC];
-
-            var f = typeof(Main).GetField("ShopHelper", BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic);
-            object helper = f != null ? f.GetValue(null) : null;
-            if (helper != null) {
-                MethodInfo mi = helper.GetType().GetMethod("GetShoppingSettings");
-                if (mi != null) {
-                    object s = mi.Invoke(helper, new object[] { Main.LocalPlayer, npc });
-                    if (s != null) {
-                        var fi = s.GetType().GetField("PriceAdjustment");
-                        if (fi != null) { _mult = Convert.ToSingle(fi.GetValue(s)); _multSrc = "ShopHelper"; }
-                        else {
-                            var pi = s.GetType().GetProperty("PriceAdjustment");
-                            if (pi != null) { _mult = Convert.ToSingle(pi.GetValue(s)); _multSrc = "ShopHelper"; }
-                        }
-                    }
-                }
-            }
-
-            if (_multSrc == "base") {
-                var hf = typeof(NPC).GetField("happiness");
-                if (hf != null) { _mult = Convert.ToSingle(hf.GetValue(npc)); _multSrc = "happiness"; }
-            }
-        }
-        catch { }
-        if (_mult <= 0f) { _mult = 1f; _multSrc = "base"; }
+    // Каноническая ванильная цена: счастье, скидочная карта, buyOnce — всё внутри
+    static void RefreshPrice() {
+        if (Selected == null) { Price = 0; BasePrice = 0; return; }
+        BasePrice = Selected.shopCustomPrice ?? Selected.value;
+        Main.LocalPlayer.GetItemExpectedPrice(Selected, out var forSelling, out var forBuying);
+        Price = forBuying;
+        if (Price < 0) Price = 0;
     }
 
     static void DrawDebug() {
         string hov = Main.HoverItem == null ? "null" : (Main.HoverItem.IsAir ? "air" : Main.HoverItem.Name);
         bool ok = Main.HoverItem != null && _stock.Contains(Main.HoverItem.type);
-        string s = "EzBulk | stock=" + _stock.Count + " hover=" + hov + " inStock=" + ok
-                 + " base=" + BasePrice + " mult=" + _mult.ToString("F3") + " (" + _multSrc + ")"
-                 + " price=" + Price;
+        int ledger = Selected == null ? 0 : Main.shopSellbackHelper.GetAmount(Selected);
+        string s = "EzBulk | hover=" + hov + " inStock=" + ok + " base=" + BasePrice
+                 + " price=" + Price + " ledger=" + ledger;
         Utils.DrawBorderString(Main.spriteBatch, s, new Vector2(20f, Main.screenHeight / Main.UIScale - 70f), Color.Yellow, 0.65f);
     }
 
@@ -220,12 +175,9 @@ public class EzBulkBuySystem : ModSystem {
         if (hover == null || hover.IsAir) return false;
         if (!_stock.Contains(hover.type)) return false;
 
-        ResolveMultiplier();
         Selected = hover.Clone();
         Selected.stack = 1;
-        BasePrice = _prices.TryGetValue(hover.type, out long pr) ? pr : (hover.shopCustomPrice ?? hover.value);
-        Price = (long)Math.Round(BasePrice * _mult);
-        if (Price < 0) Price = 0;
+        RefreshPrice();
         Amount = 1;
         Editing = false;
         EditBuffer = "";
@@ -249,19 +201,15 @@ public class EzBulkBuySystem : ModSystem {
 
         if (Pressed(Keys.Enter)) {
             if (int.TryParse(EditBuffer, out int v)) Amount = Math.Clamp(v, 1, Math.Max(1, MaxBuyable()));
-            Editing = false;
-            EditBuffer = "";
-            PlayerInput.WritingText = false;
+            Editing = false; EditBuffer = ""; PlayerInput.WritingText = false;
         }
         else if (Pressed(Keys.Escape)) {
-            Editing = false;
-            EditBuffer = "";
-            PlayerInput.WritingText = false;
+            Editing = false; EditBuffer = ""; PlayerInput.WritingText = false;
         }
     }
 
     internal static long TotalMoney(Player p) {
-        long s = Utils.CoinsCount(out _, p.inventory);
+        long s = Utils.CoinsCount(out _, p.inventory, 58, 57, 56, 55, 54);
         s += Utils.CoinsCount(out _, p.bank.item);
         s += Utils.CoinsCount(out _, p.bank2.item);
         s += Utils.CoinsCount(out _, p.bank3.item);
@@ -290,8 +238,14 @@ public class EzBulkBuySystem : ModSystem {
         return cap;
     }
 
-    // Флаг buy НЕ ставим: он обещает полный возврат в тултипе, но платит по обычной формуле.
-    // Купленные через мод предметы продаются как обычные — это осознанное ограничение.
+    // Записываем покупку в ванильный журнал — тогда SellItem сам вернёт полную сумму
+    static void RegisterSellback(int type, int count) {
+        Item memo = new Item();
+        memo.SetDefaults(type);
+        memo.stack = count;
+        Main.shopSellbackHelper.Add(memo);
+    }
+
     static void GiveItems(Player p, int type, int amount) {
         for (int i = 0; i < 50 && amount > 0; i++) {
             Item it = p.inventory[i];
@@ -301,6 +255,7 @@ public class EzBulkBuySystem : ModSystem {
             int add = Math.Min(amount, max - it.stack);
             it.stack += add;
             amount -= add;
+            RegisterSellback(type, add);
         }
         for (int i = 0; i < 50 && amount > 0; i++) {
             Item it = p.inventory[i];
@@ -311,12 +266,14 @@ public class EzBulkBuySystem : ModSystem {
             ni.stack = add;
             p.inventory[i] = ni;
             amount -= add;
+            RegisterSellback(type, add);
         }
     }
 
     internal static void DoBuy() {
         if (Selected == null) return;
         if (Main.netMode != NetmodeID.SinglePlayer) { SetAlert("Пока только одиночная игра"); return; }
+        RefreshPrice();
         var p = Main.LocalPlayer;
         int max = MaxBuyable();
         if (max < 1) { SetAlert("Не хватает денег!"); return; }
