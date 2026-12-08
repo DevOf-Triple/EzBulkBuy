@@ -10,6 +10,7 @@ using Terraria.GameContent;
 using Terraria.GameContent.UI.Elements;
 using Terraria.GameInput;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.UI;
 
@@ -17,7 +18,7 @@ namespace EzBulkBuy;
 
 // ================= ЛОГИКА =================
 public class EzBulkBuySystem : ModSystem {
-    const bool Debug = true;
+    const bool Debug = false;
 
     internal static Item Selected;
     internal static long Price;
@@ -37,11 +38,17 @@ public class EzBulkBuySystem : ModSystem {
     static bool _prevLeft;
     static int _lastShop = -1;
 
-    // Снимок ассортимента: проданные тобой предметы сюда не попадают
     static readonly HashSet<int> _stock = new HashSet<int>();
 
     internal static EzBulkBuyConfig Cfg => ModContent.GetInstance<EzBulkBuyConfig>();
     static string PosFile => Path.Combine(Main.SavePath, "EzBulkBuy_panel.txt");
+
+    // Строки берём из Localization/*.hjson
+    internal static string T(string key) => Language.GetTextValue("Mods.EzBulkBuy." + key);
+
+    internal static Color Blink() {
+        return Color.Lerp(Color.Yellow, Color.Red, (float)(Math.Sin(Main.GameUpdateCount * 0.15) * 0.5 + 0.5));
+    }
 
     static bool ShiftDown => Main.keyState.IsKeyDown(Keys.LeftShift) || Main.keyState.IsKeyDown(Keys.RightShift);
 
@@ -119,6 +126,9 @@ public class EzBulkBuySystem : ModSystem {
         layers.Insert(idx, new LegacyGameInterfaceLayer("EzBulkBuy: Panel", () => {
             if (Debug && ShiftDown && ShopOpen) DrawDebug();
             if (Visible && Selected != null) UI.Draw(Main.spriteBatch, new GameTime());
+            // Алерт вне панели (например "особая валюта") — иначе его не видно
+            else if (AlertTimer > 0 && !Main.gameMenu)
+                Utils.DrawBorderString(Main.spriteBatch, Alert, Pos, Blink(), 0.9f);
             return true;
         }, InterfaceScaleType.UI));
     }
@@ -130,7 +140,6 @@ public class EzBulkBuySystem : ModSystem {
         Main.mouseLeftRelease = false;
     }
 
-    // Край клика читаем из ЖЕЛЕЗА: наш глушитель обнуляет Main.mouseLeft
     static void TryShiftSelect() {
         bool left = Mouse.GetState().LeftButton == ButtonState.Pressed;
         bool justPressed = left && !_prevLeft;
@@ -151,7 +160,6 @@ public class EzBulkBuySystem : ModSystem {
         }
     }
 
-    // Каноническая ванильная цена: счастье, скидочная карта, buyOnce — всё внутри
     static void RefreshPrice() {
         if (Selected == null) { Price = 0; BasePrice = 0; return; }
         BasePrice = Selected.shopCustomPrice ?? Selected.value;
@@ -174,6 +182,12 @@ public class EzBulkBuySystem : ModSystem {
         Item hover = Main.HoverItem;
         if (hover == null || hover.IsAir) return false;
         if (!_stock.Contains(hover.type)) return false;
+
+        // ЗАГЛУШКА: особая валюта (медали защитника, модовые валюты) не поддерживается
+        if (hover.shopSpecialCurrency != -1) {
+            SetAlert(T("Alert.CustomCurrency"));
+            return false;
+        }
 
         Selected = hover.Clone();
         Selected.stack = 1;
@@ -238,7 +252,6 @@ public class EzBulkBuySystem : ModSystem {
         return cap;
     }
 
-    // Записываем покупку в ванильный журнал — тогда SellItem сам вернёт полную сумму
     static void RegisterSellback(int type, int count) {
         Item memo = new Item();
         memo.SetDefaults(type);
@@ -272,17 +285,17 @@ public class EzBulkBuySystem : ModSystem {
 
     internal static void DoBuy() {
         if (Selected == null) return;
-        if (Main.netMode != NetmodeID.SinglePlayer) { SetAlert("Пока только одиночная игра"); return; }
+        if (Main.netMode != NetmodeID.SinglePlayer) { SetAlert(T("Alert.SingleplayerOnly")); return; }
         RefreshPrice();
         var p = Main.LocalPlayer;
         int max = MaxBuyable();
-        if (max < 1) { SetAlert("Не хватает денег!"); return; }
+        if (max < 1) { SetAlert(T("Alert.NoMoney")); return; }
         Amount = Math.Clamp(Amount, 1, max);
 
-        if (CapacityFor(p, Selected.type) < Amount) { SetAlert("Не хватает места в инвентаре!"); return; }
+        if (CapacityFor(p, Selected.type) < Amount) { SetAlert(T("Alert.NoSpace")); return; }
 
         long cost = Price * Amount;
-        if (!p.BuyItem(cost)) { SetAlert("Не хватает денег!"); return; }
+        if (!p.BuyItem(cost)) { SetAlert(T("Alert.NoMoney")); return; }
 
         GiveItems(p, Selected.type, Amount);
         SoundEngine.PlaySound(SoundID.Item37);
@@ -381,7 +394,7 @@ internal class BulkPanel : UIState {
         slot.Height.Pixels = 52;
         _root.Append(slot);
 
-        _buy = new EzButton("КУП", 1f);
+        _buy = new EzButton(EzBulkBuySystem.T("UI.Buy"), 1f);
         _buy.Left.Pixels = 10;
         _buy.Top.Pixels = 94;
         _buy.Width.Pixels = 52;
@@ -450,10 +463,6 @@ internal class BulkPanel : UIState {
         Recalculate();
     }
 
-    static Color Blink() {
-        return Color.Lerp(Color.Yellow, Color.Red, (float)(Math.Sin(Main.GameUpdateCount * 0.15) * 0.5 + 0.5));
-    }
-
     public override void Update(GameTime gameTime) {
         base.Update(gameTime);
         if (EzBulkBuySystem.Selected == null || _root == null) return;
@@ -493,10 +502,10 @@ internal class BulkPanel : UIState {
         else _hold = 0;
 
         string a = "";
-        if (EzBulkBuySystem.Amount > cfg.CrashWarnThreshold) a = "Слишком большое значение, возможен краш игры!";
+        if (EzBulkBuySystem.Amount > cfg.CrashWarnThreshold) a = EzBulkBuySystem.T("Alert.TooBig");
         if (EzBulkBuySystem.AlertTimer > 0) a = EzBulkBuySystem.Alert;
         _alert.SetText(a);
-        _alert.TextColor = Blink();
+        _alert.TextColor = EzBulkBuySystem.Blink();
     }
 }
 
@@ -567,12 +576,12 @@ internal class StatsElement : UIElement {
         long cost = price * EzBulkBuySystem.Amount;
         long total = EzBulkBuySystem.TotalMoney(Main.LocalPlayer);
 
-        Utils.DrawBorderString(sb, "Что: " + it.Name, new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, "Кол-во: " + EzBulkBuySystem.Amount, new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, "Цена/шт: " + price + " мед.", new Vector2(x, y), Color.White, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.What") + it.Name, new Vector2(x, y), Color.White, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Count") + EzBulkBuySystem.Amount, new Vector2(x, y), Color.White, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.UnitPrice") + price + EzBulkBuySystem.T("Stats.Copper"), new Vector2(x, y), Color.White, 0.78f); y += 18;
         double frac = total > 0 ? (double)cost / total * 100 : 0;
-        Utils.DrawBorderString(sb, "Трата: " + frac.ToString("F3") + "% денег", new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, "Итого:", new Vector2(x, y), Color.White, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Spend") + frac.ToString("F3") + EzBulkBuySystem.T("Stats.OfMoney"), new Vector2(x, y), Color.White, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Total"), new Vector2(x, y), Color.White, 0.78f); y += 18;
 
         long plat = cost / 1000000;
         long gold = cost % 1000000 / 10000;

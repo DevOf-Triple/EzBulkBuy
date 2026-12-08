@@ -1,0 +1,28 @@
+Mods: {
+	EzBulkBuy: {
+		UI.Buy: "BUY"
+
+		Alert.NoMoney: "Not enough money!"
+		Alert.NoSpace: "Not enough inventory space!"
+		Alert.TooBig: "Value too large — the game may crash!"
+		Alert.SingleplayerOnly: "Singleplayer only for now"
+		Alert.CustomCurrency: "Custom currency items are not supported"
+
+		Stats.What: "Item: "
+		Stats.Count: "Amount: "
+		Stats.UnitPrice: "Unit price: "
+		Stats.Copper: " copper"
+		Stats.Spend: "Spending: "
+		Stats.OfMoney: "% of your money"
+		Stats.Total: "Total:"
+
+		Keybinds.SelectItem.DisplayName: "Select shop item"
+
+		Configs.EzBulkBuyConfig.Steps.Label: "Button steps"
+		Configs.EzBulkBuyConfig.Steps.Tooltip: "One pair of buttons per step. The ±max buttons are always present."
+		Configs.EzBulkBuyConfig.ShowStats.Label: "Show stats panel"
+		Configs.EzBulkBuyConfig.ShowStats.Tooltip: "Item, amount, cost, share of your money and coin breakdown."
+		Configs.EzBulkBuyConfig.CrashWarnThreshold.Label: "Crash warning threshold"
+		Configs.EzBulkBuyConfig.CrashWarnThreshold.Tooltip: "Above this amount a warning blinks. It does not block the purchase."
+	}
+}
