@@ -17,10 +17,10 @@ namespace EzBulkBuy;
 
 // ================= ЛОГИКА =================
 public class EzBulkBuySystem : ModSystem {
-    // Отладка. Поставь false, когда всё заработает.
-    const bool Debug = true;
+    const bool Debug = true;   // строка отладки видна только при зажатом шифте
 
     internal static Item Selected;
+    internal static long Price;          // цена за штуку, зафиксированная при выборе
     internal static int Amount = 1;
     internal static bool Editing;
     internal static string EditBuffer = "";
@@ -35,9 +35,16 @@ public class EzBulkBuySystem : ModSystem {
 
     static int _selCooldown;
     static int _dbgTicks;
+    static int _lastShop = -1;
+
+    // Снимок настоящего стока магазина. Проданные тобой предметы сюда НЕ попадают.
+    static readonly HashSet<int> _stock = new HashSet<int>();
+    static readonly Dictionary<int, long> _prices = new Dictionary<int, long>();
 
     internal static EzBulkBuyConfig Cfg => ModContent.GetInstance<EzBulkBuyConfig>();
     static string PosFile => Path.Combine(Main.SavePath, "EzBulkBuy_panel.txt");
+
+    static bool ShiftDown => Main.keyState.IsKeyDown(Keys.LeftShift) || Main.keyState.IsKeyDown(Keys.RightShift);
 
     public override void Load() {
         if (Main.dedServ) return;
@@ -59,6 +66,8 @@ public class EzBulkBuySystem : ModSystem {
         Panel = null;
         UI = null;
         Selected = null;
+        _stock.Clear();
+        _prices.Clear();
     }
 
     public override void OnWorldUnload() {
@@ -68,6 +77,9 @@ public class EzBulkBuySystem : ModSystem {
         Alert = "";
         AlertTimer = 0;
         Visible = false;
+        _lastShop = -1;
+        _stock.Clear();
+        _prices.Clear();
         if (UI != null) UI.SetState(null);
     }
 
@@ -75,8 +87,10 @@ public class EzBulkBuySystem : ModSystem {
         _dbgTicks++;
         if (Main.gameMenu || Main.LocalPlayer == null) { Visible = false; return; }
 
+        TrackShop();
         TryShiftSelect();
         if (SelectKey != null && SelectKey.JustPressed) TryGrabHovered();
+        SuppressShiftClick();
 
         bool want = Selected != null && Main.npcShop >= 0;
         if (want != Visible) {
@@ -93,48 +107,68 @@ public class EzBulkBuySystem : ModSystem {
         int idx = layers.FindIndex(l => l.Name == "Vanilla: Mouse Text");
         if (idx < 0) return;
         layers.Insert(idx, new LegacyGameInterfaceLayer("EzBulkBuy: Panel", () => {
-            if (Debug && !Main.gameMenu && Main.npcShop >= 0) DrawDebug();
+            if (Debug && ShiftDown && !Main.gameMenu && Main.npcShop >= 0) DrawDebug();
             if (Visible && Selected != null) UI.Draw(Main.spriteBatch, new GameTime());
             return true;
         }, InterfaceScaleType.UI));
     }
 
-    static void DrawDebug() {
-        bool shift = Main.keyState.IsKeyDown(Keys.LeftShift) || Main.keyState.IsKeyDown(Keys.RightShift);
-        string hov = Main.HoverItem == null ? "null" : (Main.HoverItem.IsAir ? "air" : Main.HoverItem.Name);
-        string sel = Selected == null ? "null" : Selected.Name;
-        string s = "EzBulk | shop=" + Main.npcShop + " hover=" + hov + " LMB=" + Main.mouseLeft
-                 + " Shift=" + shift + " sel=" + sel + " vis=" + Visible + " tick=" + _dbgTicks;
-        float y = Main.screenHeight / Main.UIScale - 70f;
-        Utils.DrawBorderString(Main.spriteBatch, s, new Vector2(20f, y), Color.Yellow, 0.7f);
+    // Запоминаем ассортимент в момент открытия магазина
+    static void TrackShop() {
+        if (Main.npcShop < 0) {
+            _lastShop = -1;
+            _stock.Clear();
+            _prices.Clear();
+            return;
+        }
+        if (Main.npcShop == _lastShop) return;
+        _lastShop = Main.npcShop;
+        _stock.Clear();
+        _prices.Clear();
+        Item[] items = Main.instance.shop[Main.npcShop].item;
+        for (int i = 0; i < items.Length; i++) {
+            if (items[i] == null || items[i].IsAir) continue;
+            int t = items[i].type;
+            if (_stock.Contains(t)) continue;
+            _stock.Add(t);
+            _prices[t] = items[i].shopCustomPrice ?? items[i].value;
+        }
     }
 
-    // Берём товар под курсором из ячеек магазина
+    static void DrawDebug() {
+        string hov = Main.HoverItem == null ? "null" : (Main.HoverItem.IsAir ? "air" : Main.HoverItem.Name);
+        bool ok = Main.HoverItem != null && _stock.Contains(Main.HoverItem.type);
+        string s = "EzBulk | shop=" + Main.npcShop + " stock=" + _stock.Count + " hover=" + hov
+                 + " inStock=" + ok + " price=" + Price + " tick=" + _dbgTicks;
+        Utils.DrawBorderString(Main.spriteBatch, s, new Vector2(20f, Main.screenHeight / Main.UIScale - 70f), Color.Yellow, 0.7f);
+    }
+
     static bool TryGrabHovered() {
         if (Main.npcShop < 0) return false;
         Item hover = Main.HoverItem;
         if (hover == null || hover.IsAir) return false;
+        if (!_stock.Contains(hover.type)) return false;   // выкуп проданного — не товар, нахуй
 
-        Item[] shop = Main.instance.shop[Main.npcShop].item;
-        for (int i = 0; i < shop.Length; i++) {
-            if (shop[i] == null || shop[i].IsAir) continue;
-            if (!ReferenceEquals(shop[i], hover) && shop[i].type != hover.type) continue;
-            Selected = shop[i].Clone();
-            Amount = 1;
-            Editing = false;
-            EditBuffer = "";
-            return true;
-        }
-        return false;
+        Selected = hover.Clone();
+        Selected.stack = 1;
+        Price = _prices.TryGetValue(hover.type, out long pr) ? pr : (hover.shopCustomPrice ?? hover.value);
+        Amount = 1;
+        Editing = false;
+        EditBuffer = "";
+        return true;
     }
 
-    // Shift + ЛКМ. Ловим НАЖАТИЕ: mouseLeftRelease ванила гасит раньше нас.
     static void TryShiftSelect() {
         if (_selCooldown > 0) { _selCooldown--; return; }
-        if (Main.npcShop < 0 || !Main.mouseLeft) return;
-        if (!Main.keyState.IsKeyDown(Keys.LeftShift) && !Main.keyState.IsKeyDown(Keys.RightShift)) return;
+        if (Main.npcShop < 0 || !Main.mouseLeft || !ShiftDown) return;
         if (!TryGrabHovered()) return;
         _selCooldown = 20;
+    }
+
+    // Пока зажат шифт над магазином — ванила не должна видеть клик вообще
+    static void SuppressShiftClick() {
+        if (Main.npcShop < 0 || !ShiftDown) return;
+        if (Panel != null && Panel.RootHovered) return;   // по своей панели кликать можно
         Main.mouseLeft = false;
         Main.mouseLeftRelease = false;
     }
@@ -176,20 +210,50 @@ public class EzBulkBuySystem : ModSystem {
         return s;
     }
 
-    internal static long UnitPrice => Selected == null ? 0 : (Selected.shopCustomPrice ?? Selected.value);
+    internal static long UnitPrice => Price;
 
     internal static int MaxBuyable() {
         if (Selected == null) return 0;
-        long price = UnitPrice;
-        long byMoney = price > 0 ? TotalMoney(Main.LocalPlayer) / price : int.MaxValue;
+        long byMoney = Price > 0 ? TotalMoney(Main.LocalPlayer) / Price : int.MaxValue;
         return (int)Math.Min(Math.Min(Selected.maxStack, byMoney), int.MaxValue);
     }
 
-    internal static int FreeSlot(Player p) {
+    // Сколько влезет: доливаем в существующие стаки + свободные слоты
+    internal static int CapacityFor(Player p, int type) {
+        Item probe = new Item();
+        probe.SetDefaults(type);
+        int max = probe.maxStack;
+        int cap = 0;
         for (int i = 0; i < 50; i++) {
-            if (p.inventory[i] == null || p.inventory[i].IsAir) return i;
+            Item it = p.inventory[i];
+            if (it == null || it.IsAir) cap += max;
+            else if (it.type == type && it.stack < max) cap += max - it.stack;
         }
-        return -1;
+        return cap;
+    }
+
+    static void GiveItems(Player p, int type, int amount) {
+        // сначала доливаем в уже существующие стаки
+        for (int i = 0; i < 50 && amount > 0; i++) {
+            Item it = p.inventory[i];
+            if (it == null || it.IsAir || it.type != type) continue;
+            int max = it.maxStack;
+            if (it.stack >= max) continue;
+            int add = Math.Min(amount, max - it.stack);
+            it.stack += add;
+            amount -= add;
+        }
+        // остаток — в свободные слоты
+        for (int i = 0; i < 50 && amount > 0; i++) {
+            Item it = p.inventory[i];
+            if (it != null && !it.IsAir) continue;
+            Item ni = new Item();
+            ni.SetDefaults(type);
+            int add = Math.Min(amount, ni.maxStack);
+            ni.stack = add;
+            p.inventory[i] = ni;
+            amount -= add;
+        }
     }
 
     internal static void DoBuy() {
@@ -199,16 +263,13 @@ public class EzBulkBuySystem : ModSystem {
         int max = MaxBuyable();
         if (max < 1) { SetAlert("Не хватает денег!"); return; }
         Amount = Math.Clamp(Amount, 1, max);
-        int slot = FreeSlot(p);
-        if (slot < 0) { SetAlert("Освободите инвентарь!"); return; }
 
-        long cost = UnitPrice * Amount;
+        if (CapacityFor(p, Selected.type) < Amount) { SetAlert("Не хватает места в инвентаре!"); return; }
+
+        long cost = Price * Amount;
         if (!p.BuyItem(cost)) { SetAlert("Не хватает денег!"); return; }
 
-        Item it = new Item();
-        it.SetDefaults(Selected.type);
-        it.stack = Amount;
-        p.inventory[slot] = it;
+        GiveItems(p, Selected.type, Amount);
         SoundEngine.PlaySound(SoundID.Item37);
         Amount = Math.Clamp(Amount, 1, Math.Max(1, MaxBuyable()));
     }
@@ -236,21 +297,22 @@ internal class BulkPanel : UIState {
     UIPanel _root, _statsPanel;
     UITextPanel<string> _header, _close, _buy, _input;
     UIText _alert;
-    SliderElement _slider;
     StatsElement _stats;
     bool _drag, _statsShown;
     Vector2 _dragOff, _lastPos;
     int _hold;
 
+    internal bool RootHovered => _root != null && _root.IsMouseHovering;
+
     internal void Rebuild() {
         RemoveAllChildren();
         var cfg = EzBulkBuySystem.Cfg;
         int cols = cfg.Steps.Count + 1;
-        float w = 74 + cols * 56 + 10;
+        float w = 74 + cols * 70 + 12;
 
-        _root = new UIPanel { BackgroundColor = new Color(30, 36, 66) };
+        _root = new UIPanel { BackgroundColor = new Color(63, 82, 151) * 0.7f };
         _root.Width.Pixels = w;
-        _root.Height.Pixels = 186;
+        _root.Height.Pixels = 200;
         _root.Left.Pixels = EzBulkBuySystem.Pos.X;
         _root.Top.Pixels = EzBulkBuySystem.Pos.Y;
         _root.SetPadding(0);
@@ -260,29 +322,29 @@ internal class BulkPanel : UIState {
         _header.Left.Pixels = 8;
         _header.Top.Pixels = 4;
         _header.Width.Pixels = w - 46;
-        _header.Height.Pixels = 22;
+        _header.Height.Pixels = 24;
         _root.Append(_header);
 
         _close = Btn("X", 0.8f);
         _close.Left.Pixels = w - 34;
         _close.Top.Pixels = 4;
         _close.Width.Pixels = 26;
-        _close.Height.Pixels = 22;
+        _close.Height.Pixels = 24;
         _close.OnLeftClick += (e, el) => { EzBulkBuySystem.Selected = null; };
         _root.Append(_close);
 
         var slot = new SlotElement();
         slot.Left.Pixels = 10;
-        slot.Top.Pixels = 32;
+        slot.Top.Pixels = 34;
         slot.Width.Pixels = 52;
         slot.Height.Pixels = 52;
         _root.Append(slot);
 
         _buy = Btn("КУП", 0.85f);
         _buy.Left.Pixels = 10;
-        _buy.Top.Pixels = 90;
+        _buy.Top.Pixels = 94;
         _buy.Width.Pixels = 52;
-        _buy.Height.Pixels = 28;
+        _buy.Height.Pixels = 32;
         _root.Append(_buy);
 
         for (int i = 0; i < cols; i++) {
@@ -290,22 +352,22 @@ internal class BulkPanel : UIState {
             int step = isMax ? 0 : cfg.Steps[i];
             string label = isMax ? "max" : step.ToString();
 
-            var plus = Btn("+" + label, 0.8f);
-            plus.Left.Pixels = 74 + i * 56;
-            plus.Top.Pixels = 32;
-            plus.Width.Pixels = 52;
-            plus.Height.Pixels = 26;
+            var plus = Btn("+" + label, 0.72f);
+            plus.Left.Pixels = 74 + i * 70;
+            plus.Top.Pixels = 34;
+            plus.Width.Pixels = 64;
+            plus.Height.Pixels = 30;
             plus.OnLeftClick += (e, el) => {
                 if (isMax) EzBulkBuySystem.Amount = Math.Max(1, EzBulkBuySystem.MaxBuyable());
                 else EzBulkBuySystem.AddStep(step);
             };
             _root.Append(plus);
 
-            var minus = Btn("-" + label, 0.8f);
-            minus.Left.Pixels = 74 + i * 56;
-            minus.Top.Pixels = 62;
-            minus.Width.Pixels = 52;
-            minus.Height.Pixels = 26;
+            var minus = Btn("-" + label, 0.72f);
+            minus.Left.Pixels = 74 + i * 70;
+            minus.Top.Pixels = 70;
+            minus.Width.Pixels = 64;
+            minus.Height.Pixels = 30;
             minus.OnLeftClick += (e, el) => {
                 if (isMax) EzBulkBuySystem.Amount = 1;
                 else EzBulkBuySystem.SubStep(step);
@@ -315,25 +377,25 @@ internal class BulkPanel : UIState {
 
         _input = Btn("1", 0.9f);
         _input.Left.Pixels = 74;
-        _input.Top.Pixels = 92;
-        _input.Width.Pixels = 120;
-        _input.Height.Pixels = 26;
+        _input.Top.Pixels = 106;
+        _input.Width.Pixels = 140;
+        _input.Height.Pixels = 28;
         _input.OnLeftClick += (e, el) => { EzBulkBuySystem.Editing = true; EzBulkBuySystem.EditBuffer = ""; };
         _root.Append(_input);
 
-        _slider = new SliderElement();
-        _slider.Left.Pixels = 10;
-        _slider.Top.Pixels = 126;
-        _slider.Width.Pixels = w - 20;
-        _slider.Height.Pixels = 16;
-        _root.Append(_slider);
+        var slider = new SliderElement();
+        slider.Left.Pixels = 10;
+        slider.Top.Pixels = 144;
+        slider.Width.Pixels = w - 20;
+        slider.Height.Pixels = 16;
+        _root.Append(slider);
 
-        _alert = new UIText("", 0.78f);
+        _alert = new UIText("", 0.75f);
         _alert.Left.Pixels = 10;
-        _alert.Top.Pixels = 150;
+        _alert.Top.Pixels = 168;
         _root.Append(_alert);
 
-        _statsPanel = new UIPanel { BackgroundColor = new Color(30, 36, 66) };
+        _statsPanel = new UIPanel { BackgroundColor = new Color(63, 82, 151) * 0.7f };
         _statsPanel.Width.Pixels = 250;
         _statsPanel.Height.Pixels = 160;
         _statsPanel.SetPadding(0);
@@ -348,9 +410,11 @@ internal class BulkPanel : UIState {
     }
 
     static UITextPanel<string> Btn(string text, float scale) {
-        var b = new UITextPanel<string>(text, scale, false) { BackgroundColor = new Color(40, 50, 92) };
-        b.OnMouseOver += (e, el) => ((UIPanel)el).BackgroundColor = new Color(70, 90, 160);
-        b.OnMouseOut += (e, el) => ((UIPanel)el).BackgroundColor = new Color(40, 50, 92);
+        var b = new UITextPanel<string>(text, scale, false);
+        b.SetPadding(2);
+        b.BackgroundColor = new Color(63, 82, 151) * 0.7f;
+        b.OnMouseOver += (e, el) => ((UIPanel)el).BackgroundColor = new Color(90, 110, 190);
+        b.OnMouseOut += (e, el) => ((UIPanel)el).BackgroundColor = new Color(63, 82, 151) * 0.7f;
         return b;
     }
 
@@ -404,20 +468,23 @@ internal class BulkPanel : UIState {
     }
 }
 
-// ================= ПРЕВЬЮ-СЛОТ =================
+// ================= ПРЕВЬЮ-СЛОТ (ванильный, с анимацией) =================
 internal class SlotElement : UIElement {
-    protected override void DrawSelf(SpriteBatch sb) {
-        var d = GetDimensions();
-        var pos = new Vector2(d.X, d.Y);
-        var back = TextureAssets.InventoryBack.Value;
-        sb.Draw(back, pos, null, Color.White, 0f, Vector2.Zero, d.Width / back.Width, SpriteEffects.None, 0f);
+    static readonly Item[] _one = new Item[1];
 
+    protected override void DrawSelf(SpriteBatch sb) {
         var it = EzBulkBuySystem.Selected;
         if (it == null) return;
-        var tex = TextureAssets.Item[it.type].Value;
-        float sc = Math.Min(30f / tex.Width, 30f / tex.Height);
-        sb.Draw(tex, pos + new Vector2(d.Width / 2, d.Height / 2), null, Color.White, 0f, tex.Size() / 2f, sc, SpriteEffects.None, 0f);
-        Utils.DrawBorderString(sb, "x" + EzBulkBuySystem.Amount, pos + new Vector2(2, d.Height - 16), Color.Yellow, 0.7f);
+        var d = GetDimensions();
+        _one[0] = it;
+
+        // фиксируем масштаб, чтоб слот был ровно 52px независимо от настроек интерфейса
+        float old = Main.inventoryScale;
+        Main.inventoryScale = 1f;
+        ItemSlot.Draw(sb, _one, 0, 0, new Vector2(d.X, d.Y), Color.White);
+        Main.inventoryScale = old;
+
+        Utils.DrawBorderString(sb, "x" + EzBulkBuySystem.Amount, new Vector2(d.X + 2, d.Y + d.Height - 14), Color.Yellow, 0.7f);
     }
 }
 
@@ -442,7 +509,7 @@ internal class SliderElement : UIElement {
         sb.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)d.X, (int)d.Y + 6, (int)d.Width, 4), new Color(60, 65, 90));
         int max = Math.Max(1, EzBulkBuySystem.MaxBuyable());
         float t = max <= 1 ? 0f : (float)(Math.Log(Math.Max(1, EzBulkBuySystem.Amount)) / Math.Log(max));
-        sb.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)(d.X + t * (d.Width - 12)), (int)d.Y, 12, 16), new Color(120, 140, 220));
+        sb.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)(d.X + t * (d.Width - 12)), (int)d.Y, 12, 16), new Color(150, 170, 240));
     }
 }
 
