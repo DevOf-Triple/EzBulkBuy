@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -21,6 +22,7 @@ public class EzBulkBuySystem : ModSystem {
 
     internal static Item Selected;
     internal static long Price;
+    internal static long BasePrice;
     internal static int Amount = 1;
     internal static bool Editing;
     internal static string EditBuffer = "";
@@ -34,8 +36,10 @@ public class EzBulkBuySystem : ModSystem {
     internal static bool Visible;
 
     static int _selCooldown;
-    static int _dbgTicks;
     static int _lastShop = -1;
+    static float _mult = 1f;
+    static string _multSrc = "base";
+    static bool _prevLeft;
 
     static readonly HashSet<int> _stock = new HashSet<int>();
     static readonly Dictionary<int, long> _prices = new Dictionary<int, long>();
@@ -45,7 +49,6 @@ public class EzBulkBuySystem : ModSystem {
 
     static bool ShiftDown => Main.keyState.IsKeyDown(Keys.LeftShift) || Main.keyState.IsKeyDown(Keys.RightShift);
 
-    // Магазин реально открыт? Проверяем ВСЁ, а не только npcShop
     internal static bool ShopOpen =>
         Main.npcShop >= 0 && Main.LocalPlayer != null &&
         Main.LocalPlayer.talkNPC >= 0 && Main.playerInventory;
@@ -88,20 +91,17 @@ public class EzBulkBuySystem : ModSystem {
     }
 
     public override void UpdateUI(GameTime gameTime) {
-        _dbgTicks++;
         if (Main.gameMenu || Main.LocalPlayer == null) { Visible = false; return; }
 
         bool open = ShopOpen;
         TrackShop(open);
+        if (_selCooldown > 0) _selCooldown--;
 
-        if (!open) {
-            Selected = null;
-            Editing = false;
-        }
+        if (!open) { Selected = null; Editing = false; }
 
+        // Выбор товара — ЗДЕСЬ, а не в слое. В слое HoverItem ещё не готов.
         TryShiftSelect();
         if (SelectKey != null && SelectKey.JustPressed) TryGrabHovered();
-        SuppressShiftClick();
 
         bool want = Selected != null && open;
         if (want != Visible) {
@@ -115,6 +115,15 @@ public class EzBulkBuySystem : ModSystem {
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers) {
+        // Глушилка клика прямо перед ванильным инвентарём
+        int inv = layers.FindIndex(l => l.Name == "Vanilla: Inventory");
+        if (inv >= 0) {
+            layers.Insert(inv, new LegacyGameInterfaceLayer("EzBulkBuy: ShiftGuard", () => {
+                SuppressShiftClick();
+                return true;
+            }, InterfaceScaleType.UI));
+        }
+
         int idx = layers.FindIndex(l => l.Name == "Vanilla: Mouse Text");
         if (idx < 0) return;
         layers.Insert(idx, new LegacyGameInterfaceLayer("EzBulkBuy: Panel", () => {
@@ -122,6 +131,25 @@ public class EzBulkBuySystem : ModSystem {
             if (Visible && Selected != null) UI.Draw(Main.spriteBatch, new GameTime());
             return true;
         }, InterfaceScaleType.UI));
+    }
+
+    // Только глушим. Выбором занимается UpdateUI.
+    static void SuppressShiftClick() {
+        if (!ShopOpen || !ShiftDown) return;
+        if (Panel != null && Panel.RootHovered) return;
+        Main.mouseLeft = false;
+        Main.mouseLeftRelease = false;
+    }
+
+    // Край клика берём из ЖЕЛЕЗА: наш глушитель обнуляет Main.mouseLeft,
+    // и в UpdateUI он всегда false. Raw-состояние мыши нам не подделать.
+    static void TryShiftSelect() {
+        bool left = Mouse.GetState().LeftButton == ButtonState.Pressed;
+        bool justPressed = left && !_prevLeft;
+        _prevLeft = left;
+
+        if (!justPressed || !ShiftDown || !ShopOpen) return;
+        TryGrabHovered();
     }
 
     static void TrackShop(bool open) {
@@ -145,12 +173,44 @@ public class EzBulkBuySystem : ModSystem {
         }
     }
 
+    static void ResolveMultiplier() {
+        _mult = 1f;
+        _multSrc = "base";
+        try {
+            NPC npc = Main.npc[Main.LocalPlayer.talkNPC];
+
+            var f = typeof(Main).GetField("ShopHelper", BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic);
+            object helper = f != null ? f.GetValue(null) : null;
+            if (helper != null) {
+                MethodInfo mi = helper.GetType().GetMethod("GetShoppingSettings");
+                if (mi != null) {
+                    object s = mi.Invoke(helper, new object[] { Main.LocalPlayer, npc });
+                    if (s != null) {
+                        var fi = s.GetType().GetField("PriceAdjustment");
+                        if (fi != null) { _mult = Convert.ToSingle(fi.GetValue(s)); _multSrc = "ShopHelper"; }
+                        else {
+                            var pi = s.GetType().GetProperty("PriceAdjustment");
+                            if (pi != null) { _mult = Convert.ToSingle(pi.GetValue(s)); _multSrc = "ShopHelper"; }
+                        }
+                    }
+                }
+            }
+
+            if (_multSrc == "base") {
+                var hf = typeof(NPC).GetField("happiness");
+                if (hf != null) { _mult = Convert.ToSingle(hf.GetValue(npc)); _multSrc = "happiness"; }
+            }
+        }
+        catch { }
+        if (_mult <= 0f) { _mult = 1f; _multSrc = "base"; }
+    }
+
     static void DrawDebug() {
         string hov = Main.HoverItem == null ? "null" : (Main.HoverItem.IsAir ? "air" : Main.HoverItem.Name);
         bool ok = Main.HoverItem != null && _stock.Contains(Main.HoverItem.type);
-        string s = "EzBulk | npcShop=" + Main.npcShop + " talk=" + Main.LocalPlayer.talkNPC
-                 + " inv=" + Main.playerInventory + " stock=" + _stock.Count
-                 + " hover=" + hov + " inStock=" + ok + " price=" + Price;
+        string s = "EzBulk | stock=" + _stock.Count + " hover=" + hov + " inStock=" + ok
+                 + " base=" + BasePrice + " mult=" + _mult.ToString("F3") + " (" + _multSrc + ")"
+                 + " price=" + Price;
         Utils.DrawBorderString(Main.spriteBatch, s, new Vector2(20f, Main.screenHeight / Main.UIScale - 70f), Color.Yellow, 0.65f);
     }
 
@@ -160,27 +220,16 @@ public class EzBulkBuySystem : ModSystem {
         if (hover == null || hover.IsAir) return false;
         if (!_stock.Contains(hover.type)) return false;
 
+        ResolveMultiplier();
         Selected = hover.Clone();
         Selected.stack = 1;
-        Price = _prices.TryGetValue(hover.type, out long pr) ? pr : (hover.shopCustomPrice ?? hover.value);
+        BasePrice = _prices.TryGetValue(hover.type, out long pr) ? pr : (hover.shopCustomPrice ?? hover.value);
+        Price = (long)Math.Round(BasePrice * _mult);
+        if (Price < 0) Price = 0;
         Amount = 1;
         Editing = false;
         EditBuffer = "";
         return true;
-    }
-
-    static void TryShiftSelect() {
-        if (_selCooldown > 0) { _selCooldown--; return; }
-        if (!ShopOpen || !Main.mouseLeft || !ShiftDown) return;
-        if (!TryGrabHovered()) return;
-        _selCooldown = 20;
-    }
-
-    static void SuppressShiftClick() {
-        if (!ShopOpen || !ShiftDown) return;
-        if (Panel != null && Panel.RootHovered) return;
-        Main.mouseLeft = false;
-        Main.mouseLeftRelease = false;
     }
 
     static void HandleTyping() {
@@ -241,6 +290,8 @@ public class EzBulkBuySystem : ModSystem {
         return cap;
     }
 
+    // Флаг buy НЕ ставим: он обещает полный возврат в тултипе, но платит по обычной формуле.
+    // Купленные через мод предметы продаются как обычные — это осознанное ограничение.
     static void GiveItems(Player p, int type, int amount) {
         for (int i = 0; i < 50 && amount > 0; i++) {
             Item it = p.inventory[i];
@@ -299,7 +350,7 @@ public class EzBulkBuySystem : ModSystem {
     }
 }
 
-// ================= КНОПКА (текст по центру) =================
+// ================= КНОПКА =================
 internal class EzButton : UIPanel {
     string _text;
     readonly float _scale;
@@ -509,7 +560,7 @@ internal class SlotElement : UIElement {
     }
 }
 
-// ================= СЛАЙДЕР (видимый) =================
+// ================= СЛАЙДЕР =================
 internal class SliderElement : UIElement {
     bool _held;
 
@@ -561,7 +612,7 @@ internal class StatsElement : UIElement {
 
         Utils.DrawBorderString(sb, "Что: " + it.Name, new Vector2(x, y), Color.White, 0.78f); y += 18;
         Utils.DrawBorderString(sb, "Кол-во: " + EzBulkBuySystem.Amount, new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, "Цена/шт: " + price + " мед. (базовая)", new Vector2(x, y), Color.Orange, 0.78f); y += 18;
+        Utils.DrawBorderString(sb, "Цена/шт: " + price + " мед.", new Vector2(x, y), Color.White, 0.78f); y += 18;
         double frac = total > 0 ? (double)cost / total * 100 : 0;
         Utils.DrawBorderString(sb, "Трата: " + frac.ToString("F3") + "% денег", new Vector2(x, y), Color.White, 0.78f); y += 18;
         Utils.DrawBorderString(sb, "Итого:", new Vector2(x, y), Color.White, 0.78f); y += 18;
