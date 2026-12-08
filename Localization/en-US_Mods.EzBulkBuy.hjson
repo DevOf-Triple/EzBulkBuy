@@ -1,22 +1,54 @@
 Configs: {
 	EzBulkBuyConfig: {
 		CrashWarnThreshold: {
-			Tooltip: ""
-			Label: Порог предупреждения о краше
+			Tooltip: Above this amount a warning blinks. It does not block the purchase.
+			Label: Crash warning threshold
 		}
 
 		ShowStats: {
-			Tooltip: ""
-			Label: Показывать статистику сбоку
+			Tooltip: Extra rows at the bottom of the panel: unit price, total, share of money, wallet, available maximum.
+			Label: Show detailed data
 		}
 
 		Steps: {
-			Tooltip: ""
-			Label: Шаги кнопок ±
+			Tooltip: One pair of buttons per step. The ±max buttons are always present.
+			Label: Button steps
 		}
 
-		DisplayName: Ez Bulk Buy Config
+		DisplayName: EzBulkBuy Settings
 	}
 }
 
-Keybinds.SelectItem.DisplayName: EzBulkBuy
+Keybinds.SelectItem.DisplayName: Select shop item
+
+UI: {
+	Buy: BUY
+	Max: "max: "
+	HintBuy: Buy. Hold for auto-repeat
+	HintPlusMax: Maximum by money and stack size
+	HintMinusMax: Reset to 1
+	HintInput: Click to type a number, Enter to confirm
+	HintSlider: Logarithmic scale: small values left, large right
+	HintClose: Close panel
+}
+
+Alert: {
+	NoMoney: Not enough money!
+	NoSpace: Not enough inventory space!
+	TooBig: Value too large — the game may crash!
+	SingleplayerOnly: Singleplayer only for now
+	CustomCurrency: Custom currency items are not supported
+}
+
+Stats: {
+	What: "Item: "
+	Count: "Amount: "
+	UnitPrice: "Unit price: "
+	Copper: " copper"
+	Pcs: " pcs"
+	Spend: "Spending: "
+	OfMoney: % of your money
+	Total: Total:
+	Wallet: "In wallet: "
+	Available: "Available: "
+}

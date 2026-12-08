@@ -16,19 +16,15 @@ using Terraria.UI;
 
 namespace EzBulkBuy;
 
-// ================= ЛОГИКА =================
 public class EzBulkBuySystem : ModSystem {
-    const bool Debug = false;
-
     internal static Item Selected;
     internal static long Price;
-    internal static long BasePrice;
     internal static int Amount = 1;
     internal static bool Editing;
     internal static string EditBuffer = "";
     internal static string Alert = "";
     internal static int AlertTimer;
-    internal static Vector2 Pos = new Vector2(20f, 500f);
+    internal static Vector2 Pos = new Vector2(20f, 520f);
 
     public static ModKeybind SelectKey;
     internal static BulkPanel Panel;
@@ -37,18 +33,29 @@ public class EzBulkBuySystem : ModSystem {
 
     static bool _prevLeft;
     static int _lastShop = -1;
-
     static readonly HashSet<int> _stock = new HashSet<int>();
 
     internal static EzBulkBuyConfig Cfg => ModContent.GetInstance<EzBulkBuyConfig>();
     static string PosFile => Path.Combine(Main.SavePath, "EzBulkBuy_panel.txt");
 
-    // Строки берём из Localization/*.hjson
-    internal static string T(string key) => Language.GetTextValue("Mods.EzBulkBuy." + key);
+    internal static readonly Color PanelBg = new Color(63, 82, 151) * 0.7f;
+    internal static readonly Color BtnNormal = new Color(63, 82, 151) * 0.7f;
+    internal static readonly Color BtnHover = new Color(95, 115, 200);
+    internal static readonly Color BtnOff = new Color(55, 58, 70);
+    internal static readonly Color BuyNormal = new Color(48, 115, 58) * 0.9f;
+    internal static readonly Color BuyHover = new Color(70, 160, 80);
+    internal static readonly Color CloseHover = new Color(155, 65, 65);
+    internal static readonly Color TextDim = new Color(190, 200, 230);
+    internal static readonly Color Divider = new Color(125, 145, 215) * 0.55f;
 
-    internal static Color Blink() {
-        return Color.Lerp(Color.Yellow, Color.Red, (float)(Math.Sin(Main.GameUpdateCount * 0.15) * 0.5 + 0.5));
-    }
+    internal static readonly int[] CoinIds = { ItemID.PlatinumCoin, ItemID.GoldCoin, ItemID.SilverCoin, ItemID.CopperCoin };
+    internal static readonly Color[] CoinTint = {
+        new Color(214, 236, 255), new Color(255, 206, 74),
+        new Color(206, 216, 232), new Color(232, 146, 86)
+    };
+
+    internal static Color Blink() =>
+        Color.Lerp(Color.Yellow, Color.Red, (float)(Math.Sin(Main.GameUpdateCount * 0.15) * 0.5 + 0.5));
 
     static bool ShiftDown => Main.keyState.IsKeyDown(Keys.LeftShift) || Main.keyState.IsKeyDown(Keys.RightShift);
 
@@ -66,28 +73,28 @@ public class EzBulkBuySystem : ModSystem {
             }
         }
         catch { }
+        if (Pos.X < -600f || Pos.X > 6000f || Pos.Y < -200f || Pos.Y > 4000f)
+            Pos = new Vector2(20f, 520f);
+
         Panel = new BulkPanel();
         Panel.Activate();
         UI = new UserInterface();
     }
 
+    public override void PostSetupContent() {
+        if (Main.dedServ) return;
+        foreach (int id in CoinIds) { var _ = TextureAssets.Item[id].Value; }
+    }
+
     public override void Unload() {
-        SelectKey = null;
-        Panel = null;
-        UI = null;
-        Selected = null;
+        SelectKey = null; Panel = null; UI = null; Selected = null;
         _stock.Clear();
     }
 
     public override void OnWorldUnload() {
-        Selected = null;
-        Amount = 1;
-        Editing = false;
-        Alert = "";
-        AlertTimer = 0;
-        Visible = false;
-        _lastShop = -1;
-        _stock.Clear();
+        Selected = null; Amount = 1; StopTyping();;
+        Alert = ""; AlertTimer = 0; Visible = false;
+        _lastShop = -1; _stock.Clear();
         if (UI != null) UI.SetState(null);
     }
 
@@ -124,9 +131,7 @@ public class EzBulkBuySystem : ModSystem {
         int idx = layers.FindIndex(l => l.Name == "Vanilla: Mouse Text");
         if (idx < 0) return;
         layers.Insert(idx, new LegacyGameInterfaceLayer("EzBulkBuy: Panel", () => {
-            if (Debug && ShiftDown && ShopOpen) DrawDebug();
             if (Visible && Selected != null) UI.Draw(Main.spriteBatch, new GameTime());
-            // Алерт вне панели (например "особая валюта") — иначе его не видно
             else if (AlertTimer > 0 && !Main.gameMenu)
                 Utils.DrawBorderString(Main.spriteBatch, Alert, Pos, Blink(), 0.9f);
             return true;
@@ -161,20 +166,9 @@ public class EzBulkBuySystem : ModSystem {
     }
 
     static void RefreshPrice() {
-        if (Selected == null) { Price = 0; BasePrice = 0; return; }
-        BasePrice = Selected.shopCustomPrice ?? Selected.value;
+        if (Selected == null) { Price = 0; return; }
         Main.LocalPlayer.GetItemExpectedPrice(Selected, out var forSelling, out var forBuying);
-        Price = forBuying;
-        if (Price < 0) Price = 0;
-    }
-
-    static void DrawDebug() {
-        string hov = Main.HoverItem == null ? "null" : (Main.HoverItem.IsAir ? "air" : Main.HoverItem.Name);
-        bool ok = Main.HoverItem != null && _stock.Contains(Main.HoverItem.type);
-        int ledger = Selected == null ? 0 : Main.shopSellbackHelper.GetAmount(Selected);
-        string s = "EzBulk | hover=" + hov + " inStock=" + ok + " base=" + BasePrice
-                 + " price=" + Price + " ledger=" + ledger;
-        Utils.DrawBorderString(Main.spriteBatch, s, new Vector2(20f, Main.screenHeight / Main.UIScale - 70f), Color.Yellow, 0.65f);
+        Price = forBuying < 0 ? 0 : forBuying;
     }
 
     static bool TryGrabHovered() {
@@ -183,9 +177,8 @@ public class EzBulkBuySystem : ModSystem {
         if (hover == null || hover.IsAir) return false;
         if (!_stock.Contains(hover.type)) return false;
 
-        // ЗАГЛУШКА: особая валюта (медали защитника, модовые валюты) не поддерживается
         if (hover.shopSpecialCurrency != -1) {
-            SetAlert(T("Alert.CustomCurrency"));
+            SetAlert(Language.GetTextValue("Mods.EzBulkBuy.Alert.CustomCurrency"));
             return false;
         }
 
@@ -205,21 +198,34 @@ public class EzBulkBuySystem : ModSystem {
         var old = Main.oldKeyState;
         bool Pressed(Keys k) => ks.IsKeyDown(k) && old.IsKeyUp(k);
 
+        bool changed = false;
         for (int i = 0; i <= 9; i++) {
-            if ((Pressed(Keys.D0 + i) || Pressed(Keys.NumPad0 + i)) && EditBuffer.Length < 9)
+            if ((Pressed(Keys.D0 + i) || Pressed(Keys.NumPad0 + i)) && EditBuffer.Length < 9) {
                 EditBuffer += i.ToString();
+                changed = true;
+            }
         }
-
-        if (Pressed(Keys.Back) && EditBuffer.Length > 0)
+        if (Pressed(Keys.Back) && EditBuffer.Length > 0) {
             EditBuffer = EditBuffer.Substring(0, EditBuffer.Length - 1);
+            changed = true;
+        }
 
-        if (Pressed(Keys.Enter)) {
-            if (int.TryParse(EditBuffer, out int v)) Amount = Math.Clamp(v, 1, Math.Max(1, MaxBuyable()));
-            Editing = false; EditBuffer = ""; PlayerInput.WritingText = false;
+        // Применяем сразу, без Enter. Буфер подгоняем под реальный кламп,
+        // чтоб в поле не висело число, которое купить нельзя.
+        if (changed) {
+            int v = 1;
+            if (EditBuffer.Length > 0 && int.TryParse(EditBuffer, out int parsed)) v = parsed;
+            Amount = Math.Clamp(v, 1, Math.Max(1, MaxBuyable()));
+            EditBuffer = Amount.ToString();
         }
-        else if (Pressed(Keys.Escape)) {
-            Editing = false; EditBuffer = ""; PlayerInput.WritingText = false;
-        }
+
+        if (Pressed(Keys.Escape)) StopTyping();
+    }
+
+    internal static void StopTyping() {
+        Editing = false;
+        EditBuffer = "";
+        PlayerInput.WritingText = false;
     }
 
     internal static long TotalMoney(Player p) {
@@ -252,6 +258,7 @@ public class EzBulkBuySystem : ModSystem {
         return cap;
     }
 
+    // Журнал возврата живёт в процессе клиента → в MP он у каждого свой
     static void RegisterSellback(int type, int count) {
         Item memo = new Item();
         memo.SetDefaults(type);
@@ -285,20 +292,38 @@ public class EzBulkBuySystem : ModSystem {
 
     internal static void DoBuy() {
         if (Selected == null) return;
-        if (Main.netMode != NetmodeID.SinglePlayer) { SetAlert(T("Alert.SingleplayerOnly")); return; }
+        StopTyping();
         RefreshPrice();
         var p = Main.LocalPlayer;
+
         int max = MaxBuyable();
-        if (max < 1) { SetAlert(T("Alert.NoMoney")); return; }
+        if (max < 1) { SetAlert(Language.GetTextValue("Mods.EzBulkBuy.Alert.NoMoney")); return; }
         Amount = Math.Clamp(Amount, 1, max);
 
-        if (CapacityFor(p, Selected.type) < Amount) { SetAlert(T("Alert.NoSpace")); return; }
+        if (CapacityFor(p, Selected.type) < Amount) {
+            SetAlert(Language.GetTextValue("Mods.EzBulkBuy.Alert.NoSpace"));
+            return;
+        }
 
-        long cost = Price * Amount;
-        if (!p.BuyItem(cost)) { SetAlert(T("Alert.NoMoney")); return; }
+        // снимок слотов, чтоб в MP отправить только то, что реально изменилось
+        bool mp = Main.netMode == NetmodeID.MultiplayerClient;
+        int[] t = new int[58], s = new int[58];
+        if (mp) {
+            for (int i = 0; i < 58; i++) { t[i] = p.inventory[i].type; s[i] = p.inventory[i].stack; }
+        }
+
+        if (!p.BuyItem(Price * Amount)) { SetAlert(Language.GetTextValue("Mods.EzBulkBuy.Alert.NoMoney")); return; }
 
         GiveItems(p, Selected.type, Amount);
         SoundEngine.PlaySound(SoundID.Item37);
+
+        if (mp) {
+            for (int i = 0; i < 58; i++) {
+                if (p.inventory[i].type != t[i] || p.inventory[i].stack != s[i])
+                    NetMessage.SendData(MessageID.SyncEquipment, -1, -1, null, p.whoAmI, i);
+            }
+        }
+
         Amount = Math.Clamp(Amount, 1, Math.Max(1, MaxBuyable()));
     }
 
@@ -318,6 +343,64 @@ public class EzBulkBuySystem : ModSystem {
         try { File.WriteAllText(PosFile, Pos.X + "," + Pos.Y); }
         catch { }
     }
+
+    internal static string Fit(string s, float maxW, float scale) {
+        var f = FontAssets.ItemStack.Value;
+        if (f.MeasureString(s).X * scale <= maxW) return s;
+        while (s.Length > 1 && f.MeasureString(s + "…").X * scale > maxW)
+            s = s.Substring(0, s.Length - 1);
+        return s + "…";
+    }
+
+    internal static void Rounded(SpriteBatch sb, Rectangle r, Color c) {
+        if (r.Width < 3 || r.Height < 3) return;
+        var px = TextureAssets.MagicPixel.Value;
+        sb.Draw(px, new Rectangle(r.X + 1, r.Y, r.Width - 2, r.Height), c);
+        sb.Draw(px, new Rectangle(r.X, r.Y + 1, r.Width, r.Height - 2), c);
+    }
+
+    internal static void DrawCoins(SpriteBatch sb, float x, float y, long cost, float icon, float maxWidth) {
+        long[] vals = { cost / 1000000, cost % 1000000 / 10000, cost % 10000 / 100, cost % 100 };
+        var font = FontAssets.ItemStack.Value;
+        float scale = 0.82f, gap = 5f, pad = 4f, textGap = 3f;
+        float[] tw = new float[4];
+
+        float Measure() {
+            float t = 0;
+            for (int i = 0; i < 4; i++) {
+                tw[i] = font.MeasureString(vals[i].ToString()).X * scale;
+                t += pad * 2 + icon + textGap + tw[i];
+                if (i < 3) t += gap;
+            }
+            return t;
+        }
+
+        float total = Measure();
+        if (total > maxWidth && total > 0) {
+            float k = maxWidth / total;
+            scale = Math.Max(0.55f, scale * k);
+            icon = Math.Max(14f, icon * k);
+            gap = Math.Max(3f, gap * k);
+            total = Measure();
+        }
+
+        float h = icon + pad * 2, cx = x;
+        for (int i = 0; i < 4; i++) {
+            float gw = pad * 2 + icon + textGap + tw[i];
+            var plate = new Rectangle((int)cx, (int)y, (int)gw, (int)h);
+            Rounded(sb, new Rectangle(plate.X - 1, plate.Y - 1, plate.Width + 2, plate.Height + 2), CoinTint[i] * 0.32f);
+            Rounded(sb, plate, new Color(18, 23, 44));
+            Rounded(sb, new Rectangle(plate.X + (int)pad - 2, plate.Y + (int)pad - 2, (int)icon + 4, (int)icon + 4), CoinTint[i] * 0.17f);
+
+            var tex = TextureAssets.Item[CoinIds[i]].Value;
+            float sc = icon / Math.Max(tex.Width, tex.Height);
+            sb.Draw(tex, new Vector2(cx + pad, y + pad), null, Color.White, 0f, Vector2.Zero, sc, SpriteEffects.None, 0f);
+
+            float th = font.MeasureString(vals[i].ToString()).Y * scale;
+            Utils.DrawBorderString(sb, vals[i].ToString(), new Vector2(cx + pad + icon + textGap, y + (h - th) / 2f), CoinTint[i], scale);
+            cx += gw + gap;
+        }
+    }
 }
 
 // ================= КНОПКА =================
@@ -325,81 +408,165 @@ internal class EzButton : UIPanel {
     string _text;
     readonly float _scale;
 
+    internal bool Enabled = true;
+    internal string Hint = "";
+    internal Color Normal = EzBulkBuySystem.BtnNormal;
+    internal Color Hover = EzBulkBuySystem.BtnHover;
+    internal event Action OnPress;
+
     internal EzButton(string text, float scale = 0.9f) {
         _text = text;
         _scale = scale;
         SetPadding(0);
-        Width.Pixels = 64;
-        Height.Pixels = 30;
+        Width.Pixels = 62;
+        Height.Pixels = 28;
+        OnLeftClick += (e, el) => { if (Enabled && OnPress != null) OnPress(); };
     }
 
     internal void SetText(string t) { _text = t; }
 
     protected override void DrawSelf(SpriteBatch sb) {
-        BackgroundColor = IsMouseHovering ? new Color(95, 115, 200) : new Color(63, 82, 151) * 0.7f;
+        BackgroundColor = !Enabled ? EzBulkBuySystem.BtnOff : (IsMouseHovering ? Hover : Normal);
         base.DrawSelf(sb);
         var d = GetDimensions();
         var font = FontAssets.ItemStack.Value;
         Vector2 size = font.MeasureString(_text) * _scale;
         Vector2 pos = new Vector2(d.X + (d.Width - size.X) / 2f, d.Y + (d.Height - size.Y) / 2f);
-        Utils.DrawBorderString(sb, _text, pos, Color.White, _scale);
+        Utils.DrawBorderString(sb, _text, pos, Enabled ? Color.White : new Color(150, 155, 170), _scale);
+    }
+}
+
+// ================= ТЕКСТ =================
+internal class LabelElement : UIElement {
+    internal string Text = "";
+    internal float Scale = 0.75f;
+    internal Color Tint = Color.White;
+    internal bool FitToWidth = false;
+
+    protected override void DrawSelf(SpriteBatch sb) {
+        if (string.IsNullOrEmpty(Text)) return;
+        var d = GetDimensions();
+        string s = FitToWidth ? EzBulkBuySystem.Fit(Text, d.Width, Scale) : Text;
+        Utils.DrawBorderString(sb, s, new Vector2(d.X, d.Y), Tint, Scale);
+    }
+}
+
+// ================= ЦЕНА =================
+internal class CostElement : UIElement {
+    protected override void DrawSelf(SpriteBatch sb) {
+        if (EzBulkBuySystem.Selected == null) return;
+        var d = GetDimensions();
+        EzBulkBuySystem.DrawCoins(sb, d.X, d.Y, EzBulkBuySystem.UnitPrice * EzBulkBuySystem.Amount, 22f, d.Width);
+    }
+}
+
+// ================= ДОП. ДАННЫЕ =================
+internal class StatsElement : UIElement {
+    protected override void DrawSelf(SpriteBatch sb) {
+        var it = EzBulkBuySystem.Selected;
+        if (it == null) return;
+        var d = GetDimensions();
+        sb.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)d.X, (int)d.Y, (int)d.Width, 1), EzBulkBuySystem.Divider);
+
+        float x = d.X, y = d.Y + 10;
+        long price = EzBulkBuySystem.UnitPrice;
+        long cost = price * EzBulkBuySystem.Amount;
+        long wallet = EzBulkBuySystem.TotalMoney(Main.LocalPlayer);
+        double frac = wallet > 0 ? (double)cost / wallet * 100 : 0;
+
+        string copper = Language.GetTextValue("Mods.EzBulkBuy.Stats.Copper");
+        string pcs = Language.GetTextValue("Mods.EzBulkBuy.Stats.Pcs");
+
+        void Row(string s, Color c) {
+            Utils.DrawBorderString(sb, EzBulkBuySystem.Fit(s, d.Width, 0.76f), new Vector2(x, y), c, 0.76f);
+            y += 18;
+        }
+
+        Row(Language.GetTextValue("Mods.EzBulkBuy.Stats.UnitPrice") + price + copper, EzBulkBuySystem.TextDim);
+        Row(Language.GetTextValue("Mods.EzBulkBuy.Stats.Total") + " " + cost + copper, Color.White);
+        Row(Language.GetTextValue("Mods.EzBulkBuy.Stats.Spend") + frac.ToString("F3") + Language.GetTextValue("Mods.EzBulkBuy.Stats.OfMoney"),
+            frac > 50 ? new Color(255, 190, 120) : EzBulkBuySystem.TextDim);
+        Row(Language.GetTextValue("Mods.EzBulkBuy.Stats.Wallet") + wallet + copper, EzBulkBuySystem.TextDim);
+        Row(Language.GetTextValue("Mods.EzBulkBuy.Stats.Available") + EzBulkBuySystem.MaxBuyable() + pcs, EzBulkBuySystem.TextDim);
     }
 }
 
 // ================= ПАНЕЛЬ =================
 internal class BulkPanel : UIState {
-    UIPanel _root, _statsPanel;
+    const int Pad = 12, BtnW = 62, Stride = 68, BaseH = 254, StatsH = 112;
+
+    UIPanel _root;
     EzButton _header, _close, _buy, _input;
-    UIText _alert;
+    LabelElement _name, _max, _hint, _alert;
+    CostElement _cost;
+    SliderElement _slider;
     StatsElement _stats;
+    readonly List<EzButton> _all = new List<EzButton>();
     bool _drag, _statsShown;
     Vector2 _dragOff, _lastPos;
-    int _hold;
+    int _hold, _w;
 
     internal bool RootHovered => _root != null && _root.IsMouseHovering;
 
     internal void Rebuild() {
         RemoveAllChildren();
+        _all.Clear();
         var cfg = EzBulkBuySystem.Cfg;
         int cols = cfg.Steps.Count + 1;
-        float w = 74 + cols * 70 + 12;
+        _w = 82 + cols * Stride;
 
-        _root = new UIPanel { BackgroundColor = new Color(63, 82, 151) * 0.7f };
-        _root.Width.Pixels = w;
-        _root.Height.Pixels = 210;
+        _root = new UIPanel { BackgroundColor = EzBulkBuySystem.PanelBg };
+        _root.Width.Pixels = _w;
+        _root.Height.Pixels = BaseH;
         _root.Left.Pixels = EzBulkBuySystem.Pos.X;
         _root.Top.Pixels = EzBulkBuySystem.Pos.Y;
         _root.SetPadding(0);
         Append(_root);
 
-        _header = new EzButton("EzBulkBuy  ≡", 0.85f);
-        _header.Left.Pixels = 8;
-        _header.Top.Pixels = 4;
-        _header.Width.Pixels = w - 46;
+        _header = new EzButton("EzBulkBuy", 0.85f);
+        _header.Left.Pixels = Pad;
+        _header.Top.Pixels = 8;
+        _header.Width.Pixels = _w - Pad * 2 - 32;
         _header.Height.Pixels = 24;
+        _header.Normal = new Color(70, 90, 170) * 0.8f;
+        _header.Hover = new Color(85, 105, 190);
         _root.Append(_header);
 
         _close = new EzButton("X", 0.9f);
-        _close.Left.Pixels = w - 34;
-        _close.Top.Pixels = 4;
+        _close.Left.Pixels = _w - Pad - 26;
+        _close.Top.Pixels = 8;
         _close.Width.Pixels = 26;
         _close.Height.Pixels = 24;
-        _close.OnLeftClick += (e, el) => { EzBulkBuySystem.Selected = null; };
+        _close.Hover = EzBulkBuySystem.CloseHover;
+        _close.Hint = Language.GetTextValue("Mods.EzBulkBuy.UI.HintClose");
+        _close.OnPress += () => { EzBulkBuySystem.Selected = null; };
         _root.Append(_close);
+        _all.Add(_close);
+
+        _name = new LabelElement { Scale = 0.8f, FitToWidth = true };
+        _name.Left.Pixels = Pad;
+        _name.Top.Pixels = 38;
+        _name.Width.Pixels = _w - Pad * 2;
+        _name.Height.Pixels = 18;
+        _root.Append(_name);
 
         var slot = new SlotElement();
-        slot.Left.Pixels = 10;
-        slot.Top.Pixels = 34;
+        slot.Left.Pixels = Pad;
+        slot.Top.Pixels = 60;
         slot.Width.Pixels = 52;
         slot.Height.Pixels = 52;
         _root.Append(slot);
 
-        _buy = new EzButton(EzBulkBuySystem.T("UI.Buy"), 1f);
-        _buy.Left.Pixels = 10;
-        _buy.Top.Pixels = 94;
+        _buy = new EzButton(Language.GetTextValue("Mods.EzBulkBuy.UI.Buy"), 1f);
+        _buy.Left.Pixels = Pad;
+        _buy.Top.Pixels = 118;
         _buy.Width.Pixels = 52;
-        _buy.Height.Pixels = 32;
+        _buy.Height.Pixels = 36;
+        _buy.Normal = EzBulkBuySystem.BuyNormal;
+        _buy.Hover = EzBulkBuySystem.BuyHover;
+        _buy.Hint = Language.GetTextValue("Mods.EzBulkBuy.UI.HintBuy");
         _root.Append(_buy);
+        _all.Add(_buy);
 
         for (int i = 0; i < cols; i++) {
             bool isMax = i >= cfg.Steps.Count;
@@ -407,56 +574,83 @@ internal class BulkPanel : UIState {
             string label = isMax ? "max" : step.ToString();
 
             var plus = new EzButton("+" + label, 0.9f);
-            plus.Left.Pixels = 74 + i * 70;
-            plus.Top.Pixels = 34;
-            plus.Width.Pixels = 64;
-            plus.Height.Pixels = 30;
-            plus.OnLeftClick += (e, el) => {
+            plus.Left.Pixels = Pad + 64 + i * Stride;
+            plus.Top.Pixels = 60;
+            plus.Width.Pixels = BtnW;
+            plus.Height.Pixels = 28;
+            plus.Hint = isMax ? Language.GetTextValue("Mods.EzBulkBuy.UI.HintPlusMax") : "";
+            plus.OnPress += () => {
                 if (isMax) EzBulkBuySystem.Amount = Math.Max(1, EzBulkBuySystem.MaxBuyable());
                 else EzBulkBuySystem.AddStep(step);
             };
             _root.Append(plus);
+            _all.Add(plus);
 
             var minus = new EzButton("-" + label, 0.9f);
-            minus.Left.Pixels = 74 + i * 70;
-            minus.Top.Pixels = 70;
-            minus.Width.Pixels = 64;
-            minus.Height.Pixels = 30;
-            minus.OnLeftClick += (e, el) => {
+            minus.Left.Pixels = Pad + 64 + i * Stride;
+            minus.Top.Pixels = 92;
+            minus.Width.Pixels = BtnW;
+            minus.Height.Pixels = 28;
+            minus.Hint = isMax ? Language.GetTextValue("Mods.EzBulkBuy.UI.HintMinusMax") : "";
+            minus.OnPress += () => {
                 if (isMax) EzBulkBuySystem.Amount = 1;
                 else EzBulkBuySystem.SubStep(step);
             };
             _root.Append(minus);
+            _all.Add(minus);
         }
 
         _input = new EzButton("1", 1f);
-        _input.Left.Pixels = 74;
-        _input.Top.Pixels = 106;
-        _input.Width.Pixels = 140;
+        _input.Left.Pixels = Pad + 64;
+        _input.Top.Pixels = 124;
+        _input.Width.Pixels = 130;
         _input.Height.Pixels = 28;
-        _input.OnLeftClick += (e, el) => { EzBulkBuySystem.Editing = true; EzBulkBuySystem.EditBuffer = ""; };
+        _input.Hint = Language.GetTextValue("Mods.EzBulkBuy.UI.HintInput");
+        _input.OnPress += () => { EzBulkBuySystem.Editing = true; EzBulkBuySystem.EditBuffer = ""; };
         _root.Append(_input);
+        _all.Add(_input);
 
-        var slider = new SliderElement();
-        slider.Left.Pixels = 10;
-        slider.Top.Pixels = 142;
-        slider.Width.Pixels = w - 20;
-        slider.Height.Pixels = 22;
-        _root.Append(slider);
+        _max = new LabelElement { Scale = 0.7f, Tint = EzBulkBuySystem.TextDim };
+        _max.Left.Pixels = Pad + 202;
+        _max.Top.Pixels = 130;
+        _max.Width.Pixels = _w - Pad - (Pad + 202);
+        _max.Height.Pixels = 18;
+        _root.Append(_max);
 
-        _alert = new UIText("", 0.75f);
-        _alert.Left.Pixels = 10;
-        _alert.Top.Pixels = 172;
+        _slider = new SliderElement();
+        _slider.Left.Pixels = Pad;
+        _slider.Top.Pixels = 162;
+        _slider.Width.Pixels = _w - Pad * 2;
+        _slider.Height.Pixels = 20;
+        _slider.Hint = Language.GetTextValue("Mods.EzBulkBuy.UI.HintSlider");
+        _root.Append(_slider);
+
+        _cost = new CostElement();
+        _cost.Left.Pixels = Pad;
+        _cost.Top.Pixels = 190;
+        _cost.Width.Pixels = _w - Pad * 2;
+        _cost.Height.Pixels = 30;
+        _root.Append(_cost);
+
+        _hint = new LabelElement { Scale = 0.72f, Tint = EzBulkBuySystem.TextDim, FitToWidth = true };
+        _hint.Left.Pixels = Pad;
+        _hint.Top.Pixels = 226;
+        _hint.Width.Pixels = _w - Pad * 2;
+        _hint.Height.Pixels = 18;
+        _root.Append(_hint);
+
+        _alert = new LabelElement { Scale = 0.75f, FitToWidth = true };
+        _alert.Left.Pixels = Pad;
+        _alert.Top.Pixels = 226;
+        _alert.Width.Pixels = _w - Pad * 2;
+        _alert.Height.Pixels = 18;
         _root.Append(_alert);
 
-        _statsPanel = new UIPanel { BackgroundColor = new Color(63, 82, 151) * 0.7f };
-        _statsPanel.Width.Pixels = 250;
-        _statsPanel.Height.Pixels = 160;
-        _statsPanel.SetPadding(0);
         _stats = new StatsElement();
-        _stats.Width.Pixels = 250;
-        _stats.Height.Pixels = 160;
-        _statsPanel.Append(_stats);
+        _stats.Left.Pixels = Pad;
+        _stats.Top.Pixels = 250;
+        _stats.Width.Pixels = _w - Pad * 2;
+        _stats.Height.Pixels = StatsH;
         _statsShown = false;
 
         _lastPos = EzBulkBuySystem.Pos;
@@ -477,39 +671,70 @@ internal class BulkPanel : UIState {
             else { _drag = false; EzBulkBuySystem.SavePos(); }
         }
 
+        float scrW = Main.screenWidth / Main.UIScale;
+        float scrH = Main.screenHeight / Main.UIScale;
+        EzBulkBuySystem.Pos = new Vector2(
+            Math.Clamp(EzBulkBuySystem.Pos.X, -(_w - 130f), scrW - 130f),
+            Math.Clamp(EzBulkBuySystem.Pos.Y, -2f, scrH - 34f));
+
         _root.Left.Pixels = EzBulkBuySystem.Pos.X;
         _root.Top.Pixels = EzBulkBuySystem.Pos.Y;
-        _statsPanel.Left.Pixels = EzBulkBuySystem.Pos.X + _root.Width.Pixels + 10;
-        _statsPanel.Top.Pixels = EzBulkBuySystem.Pos.Y;
+
+        if (cfg.ShowStats != _statsShown) {
+            _statsShown = cfg.ShowStats;
+            if (_statsShown) _root.Append(_stats);
+            else _root.RemoveChild(_stats);
+            _root.Height.Pixels = BaseH + (_statsShown ? StatsH : 0);
+            Recalculate();
+        }
+
         if (_lastPos != EzBulkBuySystem.Pos) {
             _lastPos = EzBulkBuySystem.Pos;
             Recalculate();
         }
 
-        if (cfg.ShowStats != _statsShown) {
-            _statsShown = cfg.ShowStats;
-            if (_statsShown) Append(_statsPanel);
-            else RemoveChild(_statsPanel);
-            Recalculate();
-        }
-
+        _name.Text = EzBulkBuySystem.Selected.Name;
+        _max.Text = Language.GetTextValue("Mods.EzBulkBuy.UI.Max") + EzBulkBuySystem.MaxBuyable();
         _input.SetText(EzBulkBuySystem.Editing ? EzBulkBuySystem.EditBuffer + "_" : EzBulkBuySystem.Amount.ToString());
+                // клик мимо поля ввода = закончили печатать
+        if (EzBulkBuySystem.Editing && Main.mouseLeft && Main.mouseLeftRelease && !_input.IsMouseHovering)
+            EzBulkBuySystem.StopTyping();
 
-        if (_buy.IsMouseHovering && Main.mouseLeft) {
+        bool money = EzBulkBuySystem.MaxBuyable() >= 1;
+        bool space = EzBulkBuySystem.CapacityFor(Main.LocalPlayer, EzBulkBuySystem.Selected.type) >= EzBulkBuySystem.Amount;
+        _buy.Enabled = money && space;
+
+        if (_buy.IsMouseHovering && Main.mouseLeft && _buy.Enabled) {
             _hold++;
             if (_hold == 1 || (_hold > 25 && _hold % 6 == 0)) EzBulkBuySystem.DoBuy();
         }
         else _hold = 0;
 
-        string a = "";
-        if (EzBulkBuySystem.Amount > cfg.CrashWarnThreshold) a = EzBulkBuySystem.T("Alert.TooBig");
-        if (EzBulkBuySystem.AlertTimer > 0) a = EzBulkBuySystem.Alert;
-        _alert.SetText(a);
-        _alert.TextColor = EzBulkBuySystem.Blink();
+        string hint = "";
+        if (!money) hint = Language.GetTextValue("Mods.EzBulkBuy.Alert.NoMoney");
+        else if (!space) hint = Language.GetTextValue("Mods.EzBulkBuy.Alert.NoSpace");
+        else {
+            foreach (var b in _all) {
+                if (b.IsMouseHovering && b.Hint.Length > 0) { hint = b.Hint; break; }
+            }
+            if (hint.Length == 0 && _slider.IsMouseHovering) hint = _slider.Hint;
+        }
+        _hint.Text = hint;
+
+        bool showAlert = EzBulkBuySystem.AlertTimer > 0;
+        _alert.Text = showAlert ? EzBulkBuySystem.Alert : "";
+        _alert.Tint = EzBulkBuySystem.Blink();
+        if (showAlert) _hint.Text = "";
+
+        if (!showAlert && EzBulkBuySystem.Amount > cfg.CrashWarnThreshold) {
+            _alert.Text = Language.GetTextValue("Mods.EzBulkBuy.Alert.TooBig");
+            _alert.Tint = EzBulkBuySystem.Blink();
+            _hint.Text = "";
+        }
     }
 }
 
-// ================= ПРЕВЬЮ-СЛОТ =================
+// ================= СЛОТ =================
 internal class SlotElement : UIElement {
     static readonly Item[] _one = new Item[1];
 
@@ -529,12 +754,12 @@ internal class SlotElement : UIElement {
 // ================= СЛАЙДЕР =================
 internal class SliderElement : UIElement {
     bool _held;
+    internal string Hint = "";
 
     public override void Update(GameTime gt) {
         base.Update(gt);
         var d = GetDimensions();
-        float tx = d.X + 6f;
-        float tw = d.Width - 12f;
+        float tx = d.X + 6f, tw = d.Width - 12f;
         if (Main.mouseLeft && (IsMouseHovering || _held)) {
             _held = true;
             float t = Math.Clamp((Main.MouseScreen.X - tx) / tw, 0f, 1f);
@@ -548,10 +773,10 @@ internal class SliderElement : UIElement {
         var d = GetDimensions();
         var px = TextureAssets.MagicPixel.Value;
         var bg = new Rectangle((int)d.X, (int)d.Y, (int)d.Width, (int)d.Height);
-        sb.Draw(px, bg, new Color(25, 30, 55));
+        EzBulkBuySystem.Rounded(sb, bg, new Color(24, 30, 56));
 
-        var track = new Rectangle(bg.X + 6, bg.Y + bg.Height / 2 - 3, bg.Width - 12, 6);
-        sb.Draw(px, track, new Color(70, 80, 120));
+        var track = new Rectangle(bg.X + 7, bg.Y + bg.Height / 2 - 3, bg.Width - 14, 6);
+        sb.Draw(px, track, new Color(65, 75, 115));
 
         int max = Math.Max(1, EzBulkBuySystem.MaxBuyable());
         float t = max <= 1 ? 0f : (float)(Math.Log(Math.Max(1, EzBulkBuySystem.Amount)) / Math.Log(max));
@@ -559,40 +784,7 @@ internal class SliderElement : UIElement {
 
         sb.Draw(px, new Rectangle(track.X, track.Y, hx - track.X + 7, track.Height), new Color(120, 150, 230));
         var handle = new Rectangle(hx, bg.Y + 2, 14, bg.Height - 4);
-        sb.Draw(px, handle, new Color(205, 220, 255));
-        sb.Draw(px, new Rectangle(handle.X + 5, handle.Y + 4, 4, handle.Height - 8), new Color(90, 105, 160));
-    }
-}
-
-// ================= СТАТИСТИКА =================
-internal class StatsElement : UIElement {
-    protected override void DrawSelf(SpriteBatch sb) {
-        var it = EzBulkBuySystem.Selected;
-        if (it == null) return;
-        var d = GetDimensions();
-        float x = d.X + 10;
-        float y = d.Y + 8;
-        long price = EzBulkBuySystem.UnitPrice;
-        long cost = price * EzBulkBuySystem.Amount;
-        long total = EzBulkBuySystem.TotalMoney(Main.LocalPlayer);
-
-        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.What") + it.Name, new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Count") + EzBulkBuySystem.Amount, new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.UnitPrice") + price + EzBulkBuySystem.T("Stats.Copper"), new Vector2(x, y), Color.White, 0.78f); y += 18;
-        double frac = total > 0 ? (double)cost / total * 100 : 0;
-        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Spend") + frac.ToString("F3") + EzBulkBuySystem.T("Stats.OfMoney"), new Vector2(x, y), Color.White, 0.78f); y += 18;
-        Utils.DrawBorderString(sb, EzBulkBuySystem.T("Stats.Total"), new Vector2(x, y), Color.White, 0.78f); y += 18;
-
-        long plat = cost / 1000000;
-        long gold = cost % 1000000 / 10000;
-        long silver = cost % 10000 / 100;
-        long cop = cost % 100;
-        int[] ids = { ItemID.PlatinumCoin, ItemID.GoldCoin, ItemID.SilverCoin, ItemID.CopperCoin };
-        long[] vals = { plat, gold, silver, cop };
-        for (int i = 0; i < 4; i++) {
-            var t = TextureAssets.Item[ids[i]].Value;
-            sb.Draw(t, new Vector2(x + i * 58, y), null, Color.White, 0f, Vector2.Zero, 0.7f, SpriteEffects.None, 0f);
-            Utils.DrawBorderString(sb, vals[i].ToString(), new Vector2(x + i * 58 + 16, y + 2), Color.White, 0.72f);
-        }
+        EzBulkBuySystem.Rounded(sb, handle, IsMouseHovering || _held ? Color.White : new Color(205, 220, 255));
+        sb.Draw(px, new Rectangle(handle.X + 5, handle.Y + 5, 4, handle.Height - 10), new Color(90, 105, 160));
     }
 }
