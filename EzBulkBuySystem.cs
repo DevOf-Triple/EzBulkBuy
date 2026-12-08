@@ -245,15 +245,18 @@ public class EzBulkBuySystem : ModSystem {
         return (int)Math.Min(Math.Min(Selected.maxStack, byMoney), int.MaxValue);
     }
 
-    internal static int CapacityFor(Player p, int type) {
+    // long + ранний выход: при огромных maxStack сумма по 49 слотам
+    // не влезает в int и уходит в минус — отсюда ложное "инвентарь заполнен"
+    internal static long CapacityFor(Player p, int type) {
         Item probe = new Item();
         probe.SetDefaults(type);
-        int max = probe.maxStack;
-        int cap = 0;
+        long max = Math.Max(1, probe.maxStack);
+        long cap = 0;
         for (int i = 0; i < 50; i++) {
             Item it = p.inventory[i];
             if (it == null || it.IsAir) cap += max;
             else if (it.type == type && it.stack < max) cap += max - it.stack;
+            if (cap >= int.MaxValue) return int.MaxValue;
         }
         return cap;
     }
@@ -272,7 +275,7 @@ public class EzBulkBuySystem : ModSystem {
             if (it == null || it.IsAir || it.type != type) continue;
             int max = it.maxStack;
             if (it.stack >= max) continue;
-            int add = Math.Min(amount, max - it.stack);
+            int add = (int)Math.Min(Math.Min((long)amount, (long)max - it.stack), (long)int.MaxValue - it.stack);
             it.stack += add;
             amount -= add;
             RegisterSellback(type, add);
