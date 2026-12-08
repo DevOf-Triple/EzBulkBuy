@@ -1,0 +1,3 @@
+displayName = Ez Bulk Buy
+author = TripleGames
+version = 0.1
