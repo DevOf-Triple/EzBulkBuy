@@ -1,3 +1,22 @@
-# This file will automatically update with entries for new content after a build and reload.
-# Please read https://github.com/tModLoader/tModLoader/wiki/Localization to learn more about localization and these files.
+Configs: {
+	EzBulkBuyConfig: {
+		CrashWarnThreshold: {
+			Tooltip: ""
+			Label: Порог предупреждения о краше
+		}
 
+		ShowStats: {
+			Tooltip: ""
+			Label: Показывать статистику сбоку
+		}
+
+		Steps: {
+			Tooltip: ""
+			Label: Шаги кнопок ±
+		}
+
+		DisplayName: Ez Bulk Buy Config
+	}
+}
+
+Keybinds.SelectItem.DisplayName: EzBulkBuy
