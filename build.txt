@@ -1,4 +1,4 @@
 displayName = Ez Bulk Buy
 author = TripleGames4
-version = 0.2
-side = Client
+version = 0.3
+side = Client 

@@ -117,6 +117,7 @@ public class EzBulkBuySystem : ModSystem {
 
         if (AlertTimer > 0) AlertTimer--;
         if (Visible) { HandleTyping(); UI.Update(gameTime); }
+        if (Visible && Panel != null && Panel.BlocksInput) Main.LocalPlayer.mouseInterface = true;
     }
 
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers) {
@@ -139,8 +140,17 @@ public class EzBulkBuySystem : ModSystem {
     }
 
     static void SuppressShiftClick() {
-        if (!ShopOpen || !ShiftDown) return;
-        if (Panel != null && Panel.RootHovered) return;
+        if (!ShopOpen) return;
+
+        // Курсор над панелью: только помечаем интерфейс.
+        // Мышь тут гасить НЕЛЬЗЯ — наш собственный UserInterface её читает
+        // и без неё не увидит ни кликов, ни драга.
+        if (Panel != null && Panel.BlocksInput) {
+            Main.LocalPlayer.mouseInterface = true;
+            return;
+        }
+
+        if (!ShiftDown) return;
         Main.mouseLeft = false;
         Main.mouseLeftRelease = false;
     }
@@ -510,6 +520,8 @@ internal class BulkPanel : UIState {
     int _hold, _w;
 
     internal bool RootHovered => _root != null && _root.IsMouseHovering;
+        // курсор над панелью, либо тащим панель/ползунок — игре нельзя реагировать на мышь
+    internal bool BlocksInput => _root != null &&(_root.IsMouseHovering || _drag || (_slider != null && _slider.Held));
 
     internal void Rebuild() {
         RemoveAllChildren();
@@ -757,6 +769,7 @@ internal class SlotElement : UIElement {
 // ================= СЛАЙДЕР =================
 internal class SliderElement : UIElement {
     bool _held;
+    internal bool Held => _held;
     internal string Hint = "";
 
     public override void Update(GameTime gt) {
